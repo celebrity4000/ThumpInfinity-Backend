@@ -497,6 +497,168 @@ const googleLoginHandler = async (
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// [3.6] FORGOT EMAIL — account recovery via phone number or GST number
+// Step 1: POST /auth/recover/verify        Body: { identifier }
+// Step 2: POST /auth/recover/change-email  Body: { identifier, newEmail }
+// identifier = 10-digit phone number OR 15-character GST number.
+// No email verification is performed (by design).
+// ─────────────────────────────────────────────────────────────────────────────
+interface RecoverVerifyBody {
+  identifier?: string;
+}
+
+interface RecoverChangeEmailBody {
+  identifier?: string;
+  newEmail?: string;
+}
+
+const findUserForRecovery = async (
+  rawIdentifier?: string,
+): Promise<{ user?: any; status: number; message?: string }> => {
+  const identifier = (rawIdentifier || "").trim().toUpperCase();
+
+  if (!identifier) {
+    return {
+      status: 400,
+      message: "Phone number or GST number is required.",
+    };
+  }
+
+  let matches: any[] = [];
+
+  if (/^\d{10}$/.test(identifier)) {
+    matches = await User.find({ phone: identifier }).limit(2);
+  } else if (isGstValid(identifier)) {
+    matches = await User.find({ "profile.gstNumber": identifier }).limit(2);
+  } else {
+    return {
+      status: 400,
+      message: "Enter a valid 10-digit phone number or 15-character GST number.",
+    };
+  }
+
+  if (matches.length === 0) {
+    return { status: 404, message: "No account found with these details." };
+  }
+
+  if (matches.length > 1) {
+    return {
+      status: 409,
+      message: "Multiple accounts share this GST. Please use your phone number.",
+    };
+  }
+
+  const user = matches[0];
+
+  if (user.role === "admin") {
+    return { status: 403, message: "No account found with these details." };
+  }
+
+  if (!user.isActive) {
+    return { status: 403, message: "Your account has been deactivated." };
+  }
+
+  return { user, status: 200 };
+};
+
+// Step 1 — check that the phone / GST matches an existing account
+const verifyRecoveryIdentifier = async (
+  req: Request<{}, {}, RecoverVerifyBody>,
+  res: Response,
+): Promise<Response> => {
+  try {
+    const result = await findUserForRecovery(req.body.identifier);
+
+    if (!result.user) {
+      return res
+        .status(result.status)
+        .json({ success: false, message: result.message });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Account found.",
+    });
+  } catch (err) {
+    console.error("[verifyRecoveryIdentifier]", err);
+    return res.status(500).json({ success: false, message: "Server error." });
+  }
+};
+
+// Step 2 — replace the old email with the new one and log the user in
+const recoverAccountEmail = async (
+  req: Request<{}, {}, RecoverChangeEmailBody>,
+  res: Response,
+): Promise<Response> => {
+  try {
+    const { identifier, newEmail } = req.body;
+
+    if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail.trim())) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid email address." });
+    }
+
+    const result = await findUserForRecovery(identifier);
+
+    if (!result.user) {
+      return res
+        .status(result.status)
+        .json({ success: false, message: result.message });
+    }
+
+    const user = result.user;
+    const newEmailLower = newEmail.trim().toLowerCase();
+
+    // Same email as before — nothing to change, just log in
+    if (user.email !== newEmailLower) {
+      const taken = await User.findOne({
+        email: newEmailLower,
+        _id: { $ne: user._id },
+      });
+
+      if (taken) {
+        return res.status(409).json({
+          success: false,
+          message: "This email is already registered with another account.",
+        });
+      }
+
+      user.email = newEmailLower;
+      await user.save();
+    }
+
+    const token: string = signToken(user._id);
+
+    return res.status(200).json({
+      success: true,
+      message: "Email updated successfully.",
+      token,
+      isNewUser: false,
+      isProfileComplete: user.isProfileComplete,
+      user: {
+        id: user._id,
+        email: user.email,
+        phone: user.phone,
+        role: user.role,
+        isProfileComplete: user.isProfileComplete,
+        approvalStatus: user.approvalStatus,
+        profile: user.profile,
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "This email is already registered with another account.",
+      });
+    }
+    console.error("[recoverAccountEmail]", err);
+    return res.status(500).json({ success: false, message: "Server error." });
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // [4] COMPLETE PROFILE (Signup Step 3)
 // POST /auth/signup/profile
 // Protected: requires Bearer token from step 3
@@ -1102,6 +1264,8 @@ export {
   sendOtpHandler,
   verifyOtpHandler,
   googleLoginHandler,
+  verifyRecoveryIdentifier,
+  recoverAccountEmail,
   completeProfile,
   getMe,
   updateProfile,

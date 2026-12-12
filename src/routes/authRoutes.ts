@@ -4,6 +4,8 @@ import {
   sendOtpHandler,
   verifyOtpHandler,
   googleLoginHandler,
+  verifyRecoveryIdentifier,
+  recoverAccountEmail,
   completeProfile,
   getMe,
   updateProfile,
@@ -21,6 +23,8 @@ router.get("/check-email", checkEmail); // GET  /auth/check-email?email=user@exa
 router.post("/send-otp", sendOtpHandler); // POST /auth/send-otp
 router.post("/verify-otp", verifyOtpHandler); // POST /auth/verify-otp
 router.post("/google", googleLoginHandler); // POST /auth/google
+router.post("/recover/verify", verifyRecoveryIdentifier); // POST /auth/recover/verify
+router.post("/recover/change-email", recoverAccountEmail); // POST /auth/recover/change-email
 
 // ── Protected ─────────────────────────────────────────────────────────────────
 router.post("/signup/profile", protect, completeProfile); // POST /auth/signup/profile  (first-time)
